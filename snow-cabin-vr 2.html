@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Snowbound Cabin VR</title>
+<meta name="claude:search" content="A 3D winter map with a log cabin, snowy field and dead trees, in chunky pixel textures. Move with your hands in VR, or drag and walk on a touchscreen.">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#9fb0c4;font-family:system-ui,sans-serif;touch-action:none}
+canvas{display:block}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:12px 12px calc(12px + env(safe-area-inset-bottom,0px));display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button{font:600 16px system-ui,sans-serif;padding:12px 18px;border:3px solid #1d2733;background:#fff;color:#1d2733;border-radius:6px}
+#msg{color:#1d2733;background:#ffffffd9;padding:6px 10px;border-radius:6px;font-size:14px}
+</style></head><body>
+<div id="bar"><button id="vr">Enter VR</button><button id="walk">Hold to walk</button><button id="mic">Turn on mic</button><span id="msg">Drag to look around.</span></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/objects/Reflector.js"></script>
+<script>
+const R=new THREE.WebGLRenderer();R.setSize(innerWidth,innerHeight);R.xr.enabled=true;document.body.appendChild(R.domElement);
+const S=new THREE.Scene();S.background=new THREE.Color(0x1a2338);S.fog=new THREE.Fog(0x1a2338,4,29);
+{const moon=new THREE.Mesh(new THREE.SphereGeometry(1.8,32,24),new THREE.MeshBasicMaterial({color:0xf4f1dc,fog:false}));moon.position.set(-14,22,-32);S.add(moon);
+// craters, soft side shading and a halo
+{const[g,t]=cv(256,128);g.fillStyle='#f2eedc';g.fillRect(0,0,256,128);
+const spot=(x,y,r,c)=>{g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,7);g.fill()};
+for(let i=0;i<7;i++)spot(30+Math.random()*120,30+Math.random()*70,9+Math.random()*13,'rgba(130,135,165,.22)');
+for(let i=0;i<70;i++){const x=Math.random()*256,y=12+Math.random()*104,r=1+Math.random()**3*7;spot(x,y,r,'rgba(255,255,245,.7)');spot(x+r*.18,y+r*.18,r*.82,'rgba(150,148,160,.5)')}
+const s=g.createLinearGradient(40,0,160,0);s.addColorStop(0,'rgba(20,25,60,0)');s.addColorStop(.5,'rgba(20,25,60,.05)');s.addColorStop(1,'rgba(20,25,60,.65)');g.fillStyle=s;g.fillRect(0,0,256,128);moon.material.map=t;moon.material.color.set(0xffffff)}
+{const[g,t]=cv(128,128),r=g.createRadialGradient(64,64,18,64,64,63);r.addColorStop(0,'rgba(190,205,255,.55)');r.addColorStop(1,'rgba(190,205,255,0)');g.fillStyle=r;g.fillRect(0,0,128,128);
+const halo=new THREE.Sprite(new THREE.SpriteMaterial({map:t,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,fog:false}));halo.scale.setScalar(10);moon.add(halo);moon.name='moon'}
+const a=[];for(let i=0;i<500;i++){const v=new THREE.Vector3().setFromSphericalCoords(150,Math.random()*1.4,Math.random()*6.283);a.push(v.x,v.y,v.z)}
+const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(a,3));const stars=new THREE.Points(g,new THREE.PointsMaterial({color:0xffffff,size:.55,fog:false}));stars.name='stars';S.add(stars)}
+const cam=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,.05,200),rig=new THREE.Group();rig.add(cam);S.add(rig);
+cam.position.y=1.6;rig.position.set(0,0,.5);
+S.add(new THREE.HemisphereLight(0x8ea4d8,0x20263a,.5));const sun=new THREE.DirectionalLight(0x9db8ff,.3);sun.position.set(5,10,4);S.add(sun);
+
+function tex(base,vary,kind,rx,ry){const c=document.createElement('canvas');c.width=c.height=16;const g=c.getContext('2d');
+for(let y=0;y<16;y++)for(let x=0;x<16;x++){let v=(Math.random()-.5)*vary;
+if(kind=='log'&&y%4==0)v-=45;if(kind=='bark'&&x%4==0)v-=25;
+if(kind=='floor'&&(x%4==0||(y+(x/4|0)*5)%16==0))v-=30;
+if(kind=='ceil'&&y%8==0)v-=35;
+if(kind=='grain'&&(y+Math.round(Math.sin(x/16*6.283)*2)+16)%5==0)v-=18;if(kind=='stone'&&(y%6==0||(x+(y/6|0)*4)%8==0))v-=35;
+g.fillStyle='rgb('+base.map(n=>Math.max(0,Math.min(255,n+v))|0)+')';g.fillRect(x,y,1,1)}
+const t=new THREE.CanvasTexture(c);t.magFilter=t.minFilter=THREE.NearestFilter;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(rx,ry);return t}
+const mat=(...a)=>new THREE.MeshLambertMaterial({map:tex(...a)});
+const snow=mat([232,238,247],18,'',110,110),log=mat([128,82,50],30,'log',1,1),plank=mat([150,108,70],30,'log',1,1),
+bark=mat([92,78,70],35,'bark',1,2),stone=mat([120,122,130],30,'stone',1,1),cap=mat([240,244,250],14,'',1,1);
+const floorM=mat([92,66,48],22,'floor',1,1),ceilM=mat([196,164,116],16,'ceil',1,1),furn=mat([112,52,34],12,'grain',1,1);
+
+const solids=[];
+function box(x,y,z,w,h,d,m,solid=true){const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);o.position.set(x,y,z);S.add(o);
+if(m.map&&m.map.wrapS===THREE.RepeatWrapping){const g=o.geometry,p=g.attributes.position,n=g.attributes.normal,u=g.attributes.uv;
+for(let i=0;i<p.count;i++)u.setXY(i,Math.abs(n.getX(i))>.5?p.getZ(i)+z:p.getX(i)+x,Math.abs(n.getY(i))>.5?p.getZ(i)+z:p.getY(i)+y)}
+if(solid){const b=new THREE.Box3().setFromObject(o);b.snd=m===stone?'stone':m===cap?'snow':'wood';solids.push(b)}return o}
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(220,220),snow);ground.rotation.x=-Math.PI/2;S.add(ground);
+
+// cabin: door faces the start point
+const glass=new THREE.MeshBasicMaterial({color:0xbfe4ff,transparent:true,opacity:.25,depthWrite:false});
+function win(x,z,len,ax){const s=(len-.9)/2,b=(u,y,w,h,t,m,sol)=>ax?box(x+u,y,z,w,h,t,m,sol):box(x,y,z+u,t,h,w,m,sol);
+for(const k of[-1,1])b(k*(.45+s/2),1.4,s,2.8,.3,log);b(0,.55,.9,1.1,.3,log);b(0,2.35,.9,.9,.3,log);
+b(0,1.5,.9,.8,.04,glass);b(0,1.5,.06,.8,.36,plank,false);b(0,1.5,.9,.06,.36,plank,false);b(0,1.1,1.1,.1,.44,plank,false);b(0,1.9,1.1,.1,.44,plank,false)}
+box(0,1.4,-3,6,2.8,.3,log);win(-3,0,6.3,false);win(3,0,6.3,false);
+win(-2,3,2,true);win(2,3,2,true);box(0,2.5,3,2,.6,.3,log);
+box(0,.03,0,5.7,.06,5.7,floorM,false);box(0,2.78,0,5.7,.03,5.7,ceilM,false);
+// dark door frame
+const dk=mat([62,40,28],16,'bark',1,1);for(const x of[-1,1])box(x,1.1,3,.18,2.2,.44,dk);box(0,2.29,3,2.36,.18,.44,dk);
+// front porch: deck, posts, beam and roof joined to the house roof
+const dark0=new THREE.MeshLambertMaterial({color:0x1a1a1a});
+box(0,.04,4.35,6.6,.08,2.4,floorM,false);
+for(const x of[-3.1,-1.3,1.3,3.1])box(x,1.4,5.35,.2,2.8,.2,dk);
+box(0,2.7,5.35,6.6,.2,.22,dk);box(0,2.95,4.5,7,.3,2.1,plank);box(0,3.13,4.55,7.05,.07,2.05,cap,false);
+// porch side railings, front left open
+for(const x of[-3.1,3.1]){for(const z of[3.4,4.05,4.7])box(x,.45,z,.1,.9,.1,dk);box(x,.9,4.3,.14,.1,2.1,dk);box(x,.5,4.3,.08,.08,2.1,dk)}
+// front railings, entrance open in the middle
+for(const x of[-2.2,2.2]){box(x,.9,5.35,1.8,.1,.14,dk);box(x,.5,5.35,1.8,.08,.08,dk);for(const k of[-.45,.45])box(x+k,.45,5.35,.1,.9,.1,dk)}
+// lantern, hanging inside
+box(0,2.68,0,.04,.17,.04,dark0,false);box(0,2.44,0,.24,.26,.24,new THREE.MeshBasicMaterial({color:0xffc15e}),false);box(0,2.59,0,.32,.05,.32,dk,false);box(0,2.29,0,.32,.05,.32,dk,false);
+const lamp=new THREE.PointLight(0xffb45a,1.2,8);lamp.position.set(0,2.15,0);S.add(lamp);
+// door threshold over the gap between floor and deck
+box(0,.05,3,1.86,.1,.46,dk,false);
+// stool at the desk
+box(1.65,.25,1.7,.45,.1,.45,furn);for(const x of[1.49,1.81])for(const z of[1.54,1.86])box(x,.1,z,.07,.2,.07,furn);
+// carpet
+{const[g,t]=cv(48,40);t.magFilter=THREE.NearestFilter;[['#d8b46a',0],['#7a1f2b',2],['#d8b46a',6],['#274060',8]].forEach(([c,i])=>{g.fillStyle=c;g.fillRect(i,i,48-2*i,40-2*i)});
+g.fillStyle='#d8b46a';for(let i=-6;i<=6;i++)g.fillRect(23-(6-Math.abs(i)),20+i,2*(6-Math.abs(i))+2,1);
+const r=new THREE.Mesh(new THREE.PlaneGeometry(2.6,2.2),new THREE.MeshLambertMaterial({map:t}));r.rotation.x=-Math.PI/2;r.position.set(0,.066,.4);S.add(r)}
+
+for(let i=0;i<5;i++){const w=7-i*1.4;box(0,2.95+i*.35,0,w,.3,7,plank);box(0,3.13+i*.35,0,w,.07,7.05,cap,false)}
+const glow=new THREE.MeshBasicMaterial({color:0xffc15e});
+// fireplace and chimney in one stone stack
+// hollow firebox: two sides, a lintel, a hearth and a sooty back
+{const soot=new THREE.MeshLambertMaterial({color:0x1c1512});for(const x of[.95,2.25])box(x,.55,-2.45,.4,1.1,.8,stone);box(1.6,.92,-2.45,.9,.36,.8,stone);box(1.6,.05,-2.45,.9,.1,.8,stone);
+box(1.6,.42,-2.78,.9,.64,.14,soot);for(const x of[1.16,2.04])box(x,.42,-2.42,.02,.64,.66,soot,false);const ember=new THREE.PointLight(0xff6a20,1,2.5);ember.position.set(1.6,.35,-2.3);S.add(ember)}
+box(1.6,1.15,-2.4,1.9,.12,.95,plank);box(1.6,3.2,-2.5,1.1,4.1,.7,stone);// chimney rim with an open hole
+for(const z of[-2.85,-2.15])box(1.6,5.35,z,1.35,.2,.25,stone);for(const x of[1.075,2.125])box(x,5.35,-2.5,.3,.2,.45,stone);
+box(1.6,5.26,-2.5,.75,.02,.45,new THREE.MeshBasicMaterial({color:0x050505}),false);
+for(const r of[-.5,.5])box(1.6,.16,-2.4,.5,.08,.08,bark,false).rotation.y=r;
+const flat=c=>new THREE.MeshLambertMaterial({color:c}),dark=flat(0x222831);
+// small blocky pixel-style bed: short legs, plank base, red blanket, white pillow
+{const px=c=>mat(c,28,'',2,2),red=px([168,40,48]),white=px([232,232,226]),gold=px([214,170,74]);
+for(const x of[-2.67,-1.83])for(const z of[-2.73,-1.33])box(x,.09,z,.16,.18,.16,furn);
+box(-2.25,.25,-2.03,1,.14,1.56,plank);
+box(-2.25,.41,-1.81,1.02,.2,1.14,red);box(-2.25,.415,-2.28,1.04,.215,.1,gold);
+box(-2.25,.4,-2.57,1,.18,.48,white);box(-2.25,.53,-2.6,.72,.09,.3,white)}
+// desk, computer and keys are built, then lowered to suit the player's height
+const deskFrom=S.children.length,deskSolid=solids.length;
+// desk against the right wall, with computer
+box(2.45,.7,1.7,.8,.1,1.3,furn);for(const z of[1.15,2.25])box(2.15,.33,z,.1,.66,.1,furn);
+box(2.65,.79,1.7,.2,.08,.3,dark);box(2.68,.93,1.7,.06,.22,.08,dark);box(2.68,1.2,1.7,.08,.45,.75,dark);
+function cv(w,h){const c=document.createElement('canvas');c.width=w;c.height=h;const t=new THREE.CanvasTexture(c);return[c.getContext('2d'),t]}
+const[sg,st]=cv(256,144);let typed='',page=0,sel=0;const rgb=[5,5,5];
+// bring back the color saved on this device
+try{const v=JSON.parse(localStorage.getItem('cabinColor'));if(Array.isArray(v)&&v.length==3&&v.every(n=>n>=0&&n<=9))v.forEach((n,i)=>rgb[i]=n)}catch(e){}
+function screen(){sg.fillStyle='#10243a';sg.fillRect(0,0,256,144);sg.fillStyle='#7dffb0';sg.font='18px monospace';if(page){sg.fillText('Color '+rgb.join(''),10,24);['R = Red','G = Green','B = Blue'].forEach((n,i)=>sg.fillText((i==sel?'>':' ')+n+': '+rgb[i],10,52+i*24));sg.fillText('Press 0-9',10,132);sg.fillStyle='rgb('+rgb.map(v=>v*255/9|0)+')';sg.fillRect(192,40,52,64);sg.strokeStyle='#fff';sg.strokeRect(192,40,52,64);st.needsUpdate=true;return}const lines=(typed+'_').split('\n').flatMap(l=>l.match(/.{1,20}/g)||['']);lines.slice(-6).forEach((l,i)=>sg.fillText(l,10,24+i*22));st.needsUpdate=true}screen();
+box(2.635,1.2,1.7,.01,.37,.67,new THREE.MeshBasicMaterial({map:st}),false);box(2.29,.765,1.7,.42,.03,.84,dark);
+const keys=[];function key(ch,x,z,w){const[g,t]=cv(w>.1?256:64,64);g.fillStyle='#e8ecf2';g.fillRect(0,0,256,64);g.fillStyle='#1d2733';g.font='bold 36px monospace';g.textAlign='center';g.fillText(ch,g.canvas.width/2,45);
+const s=new THREE.MeshLambertMaterial({color:0xb8bfca}),o=new THREE.Mesh(new THREE.BoxGeometry(w,.025,.065),[s,s,new THREE.MeshLambertMaterial({map:t}),s,s,s]);o.position.set(x,.79,z);o.rotation.y=-Math.PI/2;o.userData={ch,t:0,w};S.add(o);keys.push(o)}
+['QWERTYUIOP','ASDFGHJKL','ZXCVBNM'].forEach((r,j)=>[...r].forEach((c,i)=>key(c,2.37-j*.075,1.7+(i-(r.length-1)/2)*.075,.065)));
+[...'1234567890'].forEach((c,i)=>key(c,2.445,1.7+(i-4.5)*.075,.065));
+key('SPACE',2.145,1.55,.32);key('DEL',2.145,1.81,.14);key('ENTER',2.145,2,.2);
+// menu arrows on the left, color options on the right
+box(2.27,.765,1.175,.1,.03,.17,dark);box(2.32,.765,2.24,.26,.03,.21,dark);
+key('<',2.27,1.135,.07);key('>',2.27,1.215,.07);['OPTION 1','OPTION 2','OPTION 3'].forEach((n,i)=>key(n,2.4-i*.08,2.24,.19));
+for(const o of S.children.slice(deskFrom))o.position.y-=.25;for(const b of solids.slice(deskSolid))b.translate(new THREE.Vector3(0,-.25,0));
+function hit(o){tone(900,.04,.08,'square');o.userData.t=.15;const c=o.userData.ch;if(c=='<'||c=='>')page=1-page;else if(c.startsWith('OPTION')){sel=+c.slice(-1)-1;page=1}else if(!page)typed=(c=='DEL'?typed.slice(0,-1):typed+(c=='SPACE'?' ':c=='ENTER'?'\n':c)).slice(-200);else if('0123456789'.includes(c)){rgb[sel]=+c;paint()}screen()}
+const fire=new THREE.PointLight(0xff9a3c,1.2,9);fire.position.set(1.5,1.6,-1);S.add(fire);
+
+function branch(p,len,rad,depth){const o=new THREE.Mesh(new THREE.CylinderGeometry(rad*.65,rad,len,6),bark);
+o.position.y=len/2;const j=new THREE.Group();j.add(o);p.add(j);
+if(depth)for(let i=0;i<3;i++){const c=branch(j,len*(.5+Math.random()*.25),rad*.55,depth-1);
+c.position.y=len*(.55+i*.22);c.rotation.set(0,i*2.1+Math.random(),.6+Math.random()*.5,'YXZ')}return j}
+function tree(x,z,s){const t=new THREE.Group();t.position.set(x,0,z);S.add(t);branch(t,3.4*s,.28*s,2);
+if(Math.abs(x)<9&&z>-7&&z<11)solids.push(new THREE.Box3(new THREE.Vector3(x-.22*s,0,z-.22*s),new THREE.Vector3(x+.22*s,3.4*s,z+.22*s)))}
+[[-6,5,1.2],[6,6,1],[-8,-3,1.4],[8,-2,1.1],[-3,-9,1.3],[5,-10,1],[11,9,1.3],[-12,10,1],[2,15,1.2],[-15,-9,1.5],[15,-12,1.4],[-5,16,.9]].forEach(a=>tree(...a));
+// distant forest: one tree shape drawn many times at once, with no collision
+{const tpl=new THREE.Group(),d=new THREE.Object3D(),spots=[];branch(tpl,3.4,.28,2);tpl.updateMatrixWorld(true);
+while(spots.length<520){const a=Math.random()*6.283,r=11+Math.random()*76,x=Math.cos(a)*r,z=Math.sin(a)*r;if(!(Math.abs(x)<2.5&&z>0&&z<57)&&!(Math.abs(x)<11&&z>-9&&z<13))spots.push([x,z,.8+Math.random()*.8,Math.random()*6.283])}
+tpl.traverse(m=>{if(!m.isMesh)return;const im=new THREE.InstancedMesh(m.geometry,bark,spots.length);im.frustumCulled=false;
+spots.forEach(([x,z,s,t],i)=>{d.position.set(x,0,z);d.scale.setScalar(s);d.rotation.y=t;d.updateMatrix();im.setMatrixAt(i,new THREE.Matrix4().multiplyMatrices(d.matrix,m.matrixWorld))});S.add(im)})}
+{const c=document.createElement('canvas');c.width=64;c.height=1700;const g=c.getContext('2d');
+for(let y=0;y<1700;y++){const mid=32+Math.sin(y/70)*9*Math.min(1,y/90),half=19+Math.sin(y/13)*2+Math.random()*4;
+for(let x=0;x<64;x++){const d=Math.abs(x-mid);if(d>half)continue;const v=Math.random()*26-13-(Math.abs(d-8)<3?16:0);
+g.fillStyle=d>half-4&&Math.random()<.45?'#cfd3da':Math.random()<.02?'#8d8880':'rgb('+[112+v,82+v,56+v].map(n=>n|0)+')';g.fillRect(x,y,1,1)}}
+const t=new THREE.CanvasTexture(c);t.magFilter=THREE.NearestFilter;
+const p=new THREE.Mesh(new THREE.PlaneGeometry(2,53),new THREE.MeshLambertMaterial({map:t,transparent:true}));p.rotation.x=-Math.PI/2;p.position.set(0,.015,29.6);S.add(p)}
+// fence all the way round, gate gap at the front
+for(let i=0;i<=12;i++){const x=-9+i*1.5,z=-7+i*1.5;for(const e of[-7,11]){if(!(e==11&&x==0))box(x,.5,e,.2,1,.2,log);
+if(i<12&&!(e==11&&Math.abs(x+.75)<1))for(const y of[.45,.75])box(x+.75,y,e,1.5,.12,.1,log)}
+for(const e of[-9,9]){box(e,.5,z,.2,1,.2,log);if(i<12)for(const y of[.45,.75])box(e,y,z+.75,.1,.12,1.5,log)}}
+
+// the player's own monster: tall, pale, long-limbed, with an eye in its chest
+const beast=new THREE.Group(),beastHead=new THREE.Group(),beastEye=new THREE.Group();
+{const skin=(C,w=16,h=48)=>{const[g,t]=cv(w,h);for(let y=0;y<h;y++)for(let x=0;x<w;x++){g.fillStyle=C[Math.random()*C.length|0];g.fillRect(x,y,1,1)}t.magFilter=t.minFilter=THREE.NearestFilter;return new THREE.MeshLambertMaterial({map:t})};
+const pale=skin(['#6e4a52','#60404a','#7a545a','#553640','#65444c']),red=skin(['#3c171d','#4a1d24','#32121a','#552a30']),mix=skin(['#60404a','#4a1d24','#6e4a52','#3c171d']);
+const tube=(pts,R,m)=>{const c=new THREE.CatmullRomCurve3(pts.map(p=>new THREE.Vector3(...p))),N=28,M=12,g=new THREE.TubeGeometry(c,N,1,M,false),P=g.attributes.position,v=new THREE.Vector3();
+for(let i=0;i<=N;i++){const o=c.getPointAt(i/N),u=i/N*(R.length-1),j=Math.min(R.length-2,u|0),r=R[j]+(R[j+1]-R[j])*(u-j);for(let k=0;k<=M;k++){const n=i*(M+1)+k;v.fromBufferAttribute(P,n).sub(o).multiplyScalar(r).add(o);P.setXYZ(n,v.x,v.y,v.z)}}
+g.computeVertexNormals();beast.add(new THREE.Mesh(g,m))};
+for(const s of[-1,1]){const m=s<0?red:pale;
+tube([[s*.2,2.42,0],[s*.6,s<0?3:2.55,-.06],[s*(s<0?1.15:.95),s<0?3.25:2.6,.05],[s*1.05,s<0?2.3:2.05,.34],[s*1.2,1.55,.5],[s*1.25,1,.76],[s*1.3,.45,1]],[.17,.09,.14,.055,.11,.07,.15],m);
+for(const k of[-1,0,1]){const x=s*1.3+k*.19;tube([[s*1.3,.48,.98],[x,.42,1.2],[x+k*.04,.28,1.38],[x+k*.07,.03,1.46]],[.09,.055,.065,.012],m)}
+tube([[s*1.3,.48,1],[s*1.08,.3,1.04],[s*.96,.04,1.1]],[.08,.055,.012],m);
+tube([[s*.14,1.62,-.08],[s*.42,1.34,.04],[s*.65,1.1,.1],[s*.58,.6,-.02],[s*.55,.16,-.1],[s*.6,.07,.1],[s*.64,.04,.32]],[.15,.1,.12,.075,.085,.1,.03],pale)}
+// spine, ribs and collarbones
+tube([[0,1.55,-.1],[.07,1.9,-.12],[-.05,2.3,-.08],[.03,2.66,.02],[0,2.85,.3]],[.14,.055,.24,.16,.08],mix);
+for(let i=0;i<4;i++)for(const s of[-1,1])tube([[0,1.95+i*.13,-.22],[s*(.36+i*.015),1.98+i*.13,0],[s*.1,1.93+i*.14,.25]],[.035,.03,.012],pale);
+const oval=(x,y,z,sx,sy,sz,m)=>{const o=new THREE.Mesh(new THREE.SphereGeometry(1,28,20),m);o.position.set(x,y,z);o.scale.set(sx,sy,sz);beast.add(o)};
+oval(0,2.25,0,.36,.44,.25,mix);oval(0,1.6,-.08,.22,.17,.17,pale);
+// knobbly spine
+for(let i=0;i<9;i++)tube([[0,1.65+i*.14,-.2],[0,1.7+i*.14,-.38-Math.sin(i/8*3.14)*.1],[0,1.76+i*.14,-.44-Math.sin(i/8*3.14)*.12]],[.07,.04,.004],mix);
+// lumpy, warped skin
+beast.traverse(o=>{if(!o.isMesh)return;const P=o.geometry.attributes.position;for(let i=0;i<P.count;i++){const x=P.getX(i),y=P.getY(i),z=P.getZ(i);P.setXYZ(i,x+.022*Math.sin(y*29+z*19),y+.015*Math.sin(x*23+z*31),z+.022*Math.sin(x*27+y*21))}o.geometry.computeVertexNormals()});
+{for(let i=0;i<2;i++){const r=new THREE.Mesh(new THREE.TorusGeometry(.17+i*.05,.04-i*.012,10,28),i?mix:red),P=r.geometry.attributes.position;for(let k=0;k<P.count;k++){const a=Math.atan2(P.getY(k),P.getX(k)),f=1+.14*Math.sin(a*5+i*2)+.08*Math.sin(a*11);P.setXY(k,P.getX(k)*f,P.getY(k)*f*.85)}r.geometry.computeVertexNormals();r.position.set(0,2.2,.25-i*.02);beast.add(r)}
+const[g,t]=cv(256,256);g.fillStyle='#d8c6bc';g.fillRect(0,0,256,256);g.strokeStyle='#8a1f24';for(let i=0;i<30;i++){let x=Math.random()*256,y=Math.random()*256;g.lineWidth=1+Math.random();g.beginPath();g.moveTo(x,y);for(let k=0;k<5;k++){x+=(64-x)*.2+Math.random()*16-8;y+=(128-y)*.2+Math.random()*16-8;g.lineTo(x,y)}g.stroke()}
+for(const[r,c]of[[30,'#3a0d10'],[24,'#9a6a20'],[12,'#050101']]){g.fillStyle=c;g.beginPath();g.ellipse(64,128,r*.55,r,0,0,7);g.fill()}
+const[q,qt]=cv(48,48);q.drawImage(g.canvas,0,0,48,48);qt.magFilter=qt.minFilter=THREE.NearestFilter;
+const ball=new THREE.Mesh(new THREE.SphereGeometry(.16,32,24),new THREE.MeshLambertMaterial({map:qt,emissive:0x221a18}));beastEye.add(ball);beastEye.position.set(0,2.2,.2);beast.add(beastEye)}
+beastHead.position.set(0,2.8,.34);beast.add(beastHead);
+const shape=v=>{const low=Math.max(0,-v.y);v.x*=1-.55*low**1.7;v.z*=1-.35*low**2;v.x+=.035*Math.sin(v.y*9+v.z*5);v.y+=.025*Math.sin(v.x*11);v.set(v.x*.34,v.y*.5+.1,v.z*.3)};
+const paint=face=>{const[g,t]=cv(48,64);for(let y=0;y<64;y+=2)for(let x=0;x<48;x+=2){g.fillStyle=['#4a2a32','#432630','#523038','#3d222b'][Math.random()*4|0];g.fillRect(x,y,2,2)}
+if(face){g.fillStyle='#070102';const R=(x,y,w,h)=>g.fillRect(x,y,w,h);
+R(10,14,8,4);R(8,18,11,9);R(9,27,8,3);R(33,19,6,3);R(31,22,9,9);R(32,31,6,3);
+R(21,32,9,3);R(18,35,15,9);R(16,42,17,9);R(18,51,13,5);R(20,56,9,3);
+for(const[x,y,h]of[[9,29,17],[11,29,23],[15,29,12],[32,33,13],[35,33,9],[37,30,8],[19,55,6],[23,58,4],[27,57,5]])R(x,y,1,h)}
+t.magFilter=t.minFilter=THREE.NearestFilter;return new THREE.MeshLambertMaterial({map:t,emissive:0x0c0506})};
+for(const face of[false,true]){const g=face?new THREE.SphereGeometry(1.008,40,40,Math.PI/2-1.45,2.9):new THREE.SphereGeometry(1,40,40),P=g.attributes.position,U=g.attributes.uv,v=new THREE.Vector3();
+for(let i=0;i<P.count;i++){v.fromBufferAttribute(P,i);if(face)U.setXY(i,(v.x+1)/2,(v.y+1)/2);shape(v);P.setXYZ(i,v.x,v.y,v.z)}g.computeVertexNormals();beastHead.add(new THREE.Mesh(g,paint(face)))}}
+beast.position.set(-5.5,0,7.5);beast.rotation.y=Math.atan2(5.5,-5.5);S.add(beast);
+{const glowL=new THREE.PointLight(0xff5a4a,.6,4.5);glowL.position.set(-4.6,1.6,6.6);S.add(glowL)}
+solids.push(new THREE.Box3(new THREE.Vector3(-6,0,7),new THREE.Vector3(-5,3,8)));
+// the crawler: a frostbitten long-legged forest thing (preview, not roaming yet)
+const stalker=new THREE.Group(),stalkerBody=new THREE.Group(),stalkerHead=new THREE.Group(),stalkerMoves=[],stalkerLegs=[];
+{const px=(w,h,C,frost)=>{const[g,t]=cv(w,h);for(let y=0;y<h;y++)for(let x=0;x<w;x++){g.fillStyle=C[Math.random()*C.length|0];g.fillRect(x,y,1,1);if(Math.random()<frost){g.fillStyle=Math.random()<.5?'#dce9f5':'#8fb0cc';g.fillRect(x,y,1,1)}}t.magFilter=t.minFilter=THREE.NearestFilter;return new THREE.MeshLambertMaterial({map:t})};
+const hide=px(16,64,['#2a2f3d','#343a4a','#222733','#3d4557'],.09),limb=px(16,64,['#56667c','#4a586e','#66788e','#3d485c'],.2),snowM=px(16,16,['#f2f6fc','#e3ecf7','#d2e0f0'],0);
+const ice=new THREE.MeshLambertMaterial({color:0xbfe6ff,emissive:0x1c4a6a,transparent:true,opacity:.82});
+const add=(p,g,m,x=0,y=0,z=0)=>{const o=new THREE.Mesh(g,m);o.position.set(x,y,z);p.add(o);return o};
+// a pivot, so a finished part can swing around its own joint
+const joint=(p,x,y,z)=>{const a=new THREE.Group(),b=new THREE.Group();a.position.set(x,y,z);b.position.set(-x,-y,-z);a.add(b);p.add(a);return[a,b]};
+// smooth tapered limb through a list of points
+const tube=(p,pts,R,m)=>{const c=new THREE.CatmullRomCurve3(pts.map(q=>new THREE.Vector3(...q))),N=24,M=9,g=new THREE.TubeGeometry(c,N,1,M,false),P=g.attributes.position,v=new THREE.Vector3();
+for(let i=0;i<=N;i++){const o=c.getPointAt(i/N),u=i/N*(R.length-1),k=Math.min(R.length-2,u|0),r=R[k]+(R[k+1]-R[k])*(u-k);for(let n=0;n<=M;n++){const a=i*(M+1)+n;v.fromBufferAttribute(P,a).sub(o).multiplyScalar(r).add(o);P.setXYZ(a,v.x,v.y,v.z)}}g.computeVertexNormals();add(p,g,m);return c};
+const icicle=(p,x,y,z,len)=>add(p,new THREE.ConeGeometry(.012+len*.07,len,5),ice,x,y-len/2,z).rotation.x=Math.PI;
+const drift=(p,x,y,z,sx,sy,sz)=>add(p,new THREE.SphereGeometry(1,12,8),snowM,x,y,z).scale.set(sx,sy,sz);
+for(const s of[-1,1])for(const f of[-1,1]){const k=[s*1.25,3.15+f*.15,f*.85],hp=[s*.2,2,f*.32],ft=[s*1.65,.02,f*1.35];
+const H=new THREE.Vector3(...hp),K=new THREE.Vector3(...k),F=new THREE.Vector3(...ft),part=at=>{const a=new THREE.Group(),b=new THREE.Group();a.position.copy(at);b.position.copy(at).negate();a.add(b);stalker.add(a);return[a,b]},[U,u]=part(H),[W,w]=part(K);
+tube(u,[hp,[s*.7,2.75,f*.55],k],[.14,.08,.13],limb);tube(w,[k,[s*1.42,2.3,f],[s*1.45,1.3,f*1.15],[s*1.5,.6,f*1.22],ft],[.13,.055,.09,.035,.012],limb);
+drift(u,k[0],k[1]+.1,k[2],.15,.07,.15);for(let n=0;n<4;n++)icicle(u,s*(.75+n*.17),2.72+n*.1,f*(.57+n*.085),.1+Math.random()*.22);
+stalkerLegs.push({U,W,H,K,F,pair:s*f>0?0:1,t:1,foot:null,from:new THREE.Vector3(),to:new THREE.Vector3()})}
+// lumpy ribbed body with a frozen spine and snow on its back
+{const g=new THREE.SphereGeometry(1,32,24),P=g.attributes.position,v=new THREE.Vector3();for(let i=0;i<P.count;i++){v.fromBufferAttribute(P,i);v.multiplyScalar(1+.08*Math.sin(v.z*17)*(v.y<.3?1:0)+.05*Math.sin(v.x*11+v.y*9));P.setXYZ(i,v.x*.34,v.y*.28,v.z*.64)}g.computeVertexNormals();add(stalkerBody,g,hide,0,2.02,0)}
+for(let i=0;i<9;i++){const z=-.52+i*.12,h=.18+Math.sin(i/8*3.14)*.3+(i%2)*.07;add(stalkerBody,new THREE.ConeGeometry(.04,h,5),ice,0,2.22+h/2,z).rotation.x=-.35}
+for(const[x,z,r]of[[.14,-.3,.17],[-.15,.02,.2],[.13,.3,.14],[-.08,-.45,.11]])drift(stalkerBody,x,2.24,z,r,r*.35,r*1.3);
+for(let i=0;i<14;i++)icicle(stalkerBody,(i%2?1:-1)*(.2+Math.random()*.1),1.86,-.45+i*.065,.08+Math.random()*.25);
+// thin arms that reach, with claws that flex and twitch
+for(const s of[-1,1]){const[arm,A]=joint(stalkerBody,s*.2,1.9,.4),[hand,H]=joint(A,s*.34,.55,.9);
+tube(A,[[s*.2,1.9,.4],[s*.55,1.35,.55],[s*.45,.95,.72],[s*.34,.55,.9]],[.08,.06,.035,.045],limb);
+for(const k of[-1,0,1])tube(H,[[s*.34,.56,.9],[s*.34+k*.08,.42,.98],[s*.34+k*.13,.14,1.02]],[.028,.018,.002],ice);
+stalkerMoves.push(t=>{arm.rotation.x=mode=='chase'?-1+Math.sin(t*2.5+s*1.7)*.45:mode=='roar'?-1.6+Math.sin(t*9)*.12:Math.sin(t*1.1+s*1.7)*.2;arm.rotation.z=s*Math.sin(t*.7)*.08;hand.rotation.x=Math.sin(t*2.3+s)*.35+(Math.sin(t*.9+s*2)>.93?Math.sin(t*31)*.3:0)})}
+tube(stalkerBody,[[0,1.98,.5],[0,1.9,.82],[0,1.62,.98],[0,1.48,1]],[.14,.07,.09,.1],hide);
+for(let c=0;c<6;c++){const[lock,H]=joint(stalkerBody,(c-2.5)*.08,1.28,.95);
+for(let i=0;i<6;i++){const x=(c-2.5)*.08+(Math.random()-.5)*.08,z=.82+Math.random()*.26,end=.35+Math.random()*.55;tube(H,[[x,1.26,z],[x*1.35,.95,z+.04],[x*1.6,end,z+Math.random()*.1]],[.007,.005,.001],Math.random()<.3?snowM:hide)}
+stalkerMoves.push(t=>{lock.rotation.z=Math.sin(t*1.4+c)*.09;lock.rotation.x=Math.sin(t*1.1+c*2)*.08})}
+// head: hollow sockets and a wide grin pressed into the shape, hung upside down
+stalkerHead.position.set(0,1.3,1.03);stalkerBody.add(stalkerHead);
+const bump=(x,y,cx,cy,rx,ry)=>Math.exp(-((((x-cx)/rx)**2+((y-cy)/ry)**2)**2));
+const shape=v=>{if(v.z>0)v.z-=.4*(bump(v.x,v.y,-.4,.2,.27,.23)+bump(v.x,v.y,.4,.2,.27,.23))+.3*bump(v.x,v.y,0,-.45,.6,.17);v.x*=1-.28*Math.max(0,-v.y)**1.4;v.set(v.x*.24,v.y*.32,v.z*.22)};
+const[g,t]=cv(48,64);for(let y=0;y<64;y++)for(let x=0;x<48;x++){const n=Math.random()*26|0;g.fillStyle='rgb('+(165+n)+','+(183+n)+','+(202+n)+')';g.fillRect(x,y,1,1)}
+g.fillStyle='#060a12';for(const x of[14,34]){g.beginPath();g.ellipse(x,26,7,8,0,0,7);g.fill()}
+g.beginPath();g.moveTo(7,40);g.quadraticCurveTo(24,48,41,40);g.quadraticCurveTo(24,62,7,40);g.fill();
+g.fillStyle='#d9f2ff';for(let x=12;x<36;x+=3){const q=(x-7)/34,top=Math.ceil(40+16*q*(1-q))+1,bot=Math.floor(40+44*q*(1-q))-1,n=Math.max(1,(bot-top)*.35|0);g.fillRect(x,top,1,n);g.fillRect(x+1,bot-n,1,n)}
+g.strokeStyle='#4d6c8c';g.lineWidth=1;for(let i=0;i<8;i++){let x=Math.random()*48,y=Math.random()*20;g.beginPath();g.moveTo(x,y);g.lineTo(x+4,y+5);g.lineTo(x+1,y+9);g.stroke()}
+t.magFilter=t.minFilter=THREE.NearestFilter;const skin=new THREE.MeshLambertMaterial({map:t,emissive:0x141c26});
+for(const front of[false,true]){const G=front?new THREE.SphereGeometry(1.008,48,48,Math.PI/2-1.4,2.8):new THREE.SphereGeometry(1,48,48),P=G.attributes.position,U=G.attributes.uv,v=new THREE.Vector3();
+for(let i=0;i<P.count;i++){v.fromBufferAttribute(P,i);if(front)U.setXY(i,(v.x+1)/2,(v.y+1)/2);shape(v);P.setXYZ(i,v.x,v.y,v.z)}G.computeVertexNormals();add(stalkerHead,G,front?skin:limb)}
+for(const x of[-.096,.096])add(stalkerHead,new THREE.SphereGeometry(.016,10,8),new THREE.MeshBasicMaterial({color:0x8fe4ff,fog:false}),x,.064,.165);
+stalkerHead.rotation.z=Math.PI}
+stalker.add(stalkerBody);stalker.position.set(0,0,23);stalker.rotation.y=Math.PI;S.add(stalker);
+const N=1500,fp=new Float32Array(N*3);for(let i=0;i<N*3;i++)fp[i]=Math.random()*(i%3==1?10:30)-(i%3==1?0:15);
+const fg=new THREE.BufferGeometry();fg.setAttribute('position',new THREE.BufferAttribute(fp,3));
+S.add(new THREE.Points(fg,new THREE.PointsMaterial({color:0xffffff,size:.05})));
+
+// gorilla-style hands: push off anything solid
+const HR=.07,ARM=1.4,vel=new THREE.Vector3();
+const hands=[0,1].map(i=>{const c=R.xr.getController(i);rig.add(c);
+const m=new THREE.Mesh(new THREE.BoxGeometry(.18,.12,.22),new THREE.MeshLambertMaterial({color:0x2e241f}));S.add(m);m.visible=false;
+const g=R.xr.getControllerGrip(i);rig.add(g);
+return{c,g,m,anchor:null,key:null}});
+function touch(p){if(p.y<HR+.005){hitKind='ground';return new THREE.Vector3(p.x,HR,p.z)}
+for(const b of solids){const c=b.clampPoint(p,new THREE.Vector3()),d=p.clone().sub(c),l=d.length();
+if(l>=HR+.005)continue;hitKind=b.snd;if(l>1e-4)return c.addScaledVector(d,HR/l);
+let best=1e9,q;for(const k of['x','y','z'])for(const[e,s]of[['min',-1],['max',1]]){const n=Math.abs(p[k]-b[e][k]);if(n<best){best=n;q=p.clone();q[k]=b[e][k]+s*HR}}return q}
+return null}
+// avatar, from the player's own drawing
+function part(p,x,y,z,w,h,d,c){const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshLambertMaterial({color:c}));o.position.set(x,y,z);p.add(o);return o}
+const tints=[],tint=(m,min)=>(tints.push([m,min]),m);
+let paintChest,mirror,talkFace,analyser,wave,mouthOpen=0,mouthStep=0;
+function paint(){try{localStorage.setItem('cabinColor',JSON.stringify(rgb))}catch(e){}
+for(const[m]of tints)m.color.setRGB(...rgb.map(v=>v/9));paintChest()}
+const furM=tint(mat([215,215,215],60,'',5,4),0),dkM=mat([100,100,100],34,'',2,2),paleM=mat([168,168,168],30,'',3,4);
+function ball(p,x,y,z,sx,sy,sz,m){const o=new THREE.Mesh(new THREE.SphereGeometry(1,16,12),m);o.position.set(x,y,z);o.scale.set(sx,sy,sz);p.add(o);return o}
+const ape=new THREE.Group(),face=new THREE.Group(),torso=new THREE.Group();S.add(ape);ape.add(face,torso);
+// muzzle bulge, brow ridge and narrower jaw, shared by head and face
+function skull(r){const g=new THREE.SphereGeometry(r,32,24,...[].slice.call(arguments,1)),p=g.attributes.position,v=new THREE.Vector3();
+for(let i=0;i<p.count;i++){v.fromBufferAttribute(p,i).divideScalar(r);if(v.z<0)v.z-=.17*Math.exp(-((v.y+.45)**2)*9-v.x*v.x*7)+.05*Math.exp(-((v.y-.4)**2)*25-v.x*v.x*2);
+v.x*=1-.14*Math.max(0,-v.y);v.multiplyScalar(r);p.setXYZ(i,v.x,v.y,v.z)}g.computeVertexNormals();return g}
+{const o=new THREE.Mesh(skull(1),furM);o.position.set(0,.02,.02);o.scale.set(.19,.19,.18);face.add(o)}
+for(const x of[-1,1]){ball(face,x*.2,.04,.03,.065,.08,.035,dkM);ball(face,x*.205,.04,.002,.04,.052,.018,paleM)}
+{const[g,t]=cv(256,256);const dot=(x,y,rx,ry,c)=>{g.fillStyle=c;g.beginPath();g.ellipse(x,y,rx,ry,0,0,7);g.fill()};
+dot(72,104,54,50,'#939393');dot(184,104,54,50,'#939393');dot(128,190,52,38,'#a8a8a8');dot(128,146,34,32,'#a8a8a8');
+for(const x of[72,184]){dot(x,104,36,29,'#000');dot(x+8,92,8,8,'#fff');dot(x-10,115,8,7,'#fff')}
+g.strokeStyle='#333';g.lineWidth=5;g.lineCap='round';g.beginPath();g.moveTo(121,133);g.lineTo(115,145);g.moveTo(135,133);g.lineTo(141,145);
+g.moveTo(90,199);g.quadraticCurveTo(128,170,166,199);g.stroke();
+// shrink to 64 pixels, add grain, and wrap it onto the head
+const[pg,pt]=cv(64,64);pg.drawImage(g.canvas,0,0,64,64);const im=pg.getImageData(0,0,64,64),px=im.data;
+for(let i=0;i<px.length;i+=4){const v=Math.random()*32-16;px[i+3]=px[i+3]>127?255:0;for(let k=0;k<3;k++)px[i+k]+=v}pg.putImageData(im,0,0);pt.magFilter=pt.minFilter=THREE.NearestFilter;
+talkFace=o=>{pg.putImageData(im,0,0);if(o>0){pg.fillStyle='#2a1414';pg.beginPath();pg.ellipse(32,48,7,1+o*6,0,0,7);pg.fill()}pt.needsUpdate=true};
+const f=new THREE.Mesh(skull(1,Math.PI*1.5-1,2,Math.PI/2-1,2),new THREE.MeshLambertMaterial({map:pt,alphaTest:.5}));f.position.set(0,.02,.02);f.scale.set(.193,.193,.183);face.add(f)}
+// torso with the stomach painted into its texture
+{const[g,t]=cv(64,64);const grain=Array.from({length:4096},()=>Math.random()*30-15);
+paintChest=()=>{for(let y=0;y<64;y++)for(let x=0;x<64;x++){const pale=((x-32)/8.5)**2+((y-37)/18)**2<1,n=grain[y*64+x];g.fillStyle='rgb('+rgb.map(v=>(pale?168:v*215/9)+n|0)+')';g.fillRect(x,y,1,1)}t.needsUpdate=true};
+t.magFilter=t.minFilter=THREE.NearestFilter;
+const chest=new THREE.Mesh(new THREE.LatheGeometry([[0,-.78],[.08,-.765],[.13,-.72],[.165,-.64],[.175,-.54],[.17,-.45],[.18,-.37],[.2,-.3],[.185,-.23],[.12,-.18],[0,-.165]].map(p=>new THREE.Vector2(...p)),32),new THREE.MeshLambertMaterial({map:t}));
+chest.scale.set(1.12,1,.75);chest.position.set(0,.07,.11);torso.add(chest)}
+function finger(p,len){const j=new THREE.Group(),k=new THREE.Group();p.add(j);j.add(k);k.position.z=-len;
+for(const q of[j,k]){const o=new THREE.Mesh(new THREE.CylinderGeometry(.027,.023,len,12),dkM);o.rotation.x=-Math.PI/2;o.position.z=-len/2;q.add(o);ball(q,0,0,0,.027,.027,.027,dkM)}ball(k,0,0,-len,.023,.023,.023,dkM);
+const tip=new THREE.Object3D();tip.position.z=-len;k.add(tip);return{j,k,tip,v:0}}
+for(const h of hands){h.m.geometry=new THREE.SphereGeometry(.062,20,14);h.m.geometry.scale(1.05,.55,1.15);h.m.material=dkM;
+h.f=[finger(h.m,.055),finger(h.m,.055),finger(h.m,.045)];for(const i of[0,1])h.f[i].j.position.z=-.055;
+h.arm=limb();
+h.c.addEventListener('connected',e=>h.src=e.data)}
+// one continuous tube per arm, reshaped every frame
+function limb(){const g=new THREE.BufferGeometry(),uv=[],ix=[];for(let i=0;i<=20;i++)for(let k=0;k<=12;k++){uv.push(k/12,i/20);if(i<20&&k<12){const a=i*13+k;ix.push(a,a+1,a+13,a+1,a+14,a+13)}}
+g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(21*13*3),3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setIndex(ix);
+const m=new THREE.Mesh(g,furM);m.frustumCulled=false;ape.add(m);return m}
+function bend(m,pts){const c=new THREE.CatmullRomCurve3(pts),P=m.geometry.attributes.position,R2=[.07,.115,.107,.092,.08,.096,.087,.065,.045],n=new THREE.Vector3(0,1,0);
+for(let i=0;i<=20;i++){const u=i/20,p=c.getPoint(u),t=c.getTangent(u);n.addScaledVector(t,-n.dot(t)).normalize();const b=t.clone().cross(n),j=Math.min(7,u*8|0),r=R2[j]+(R2[j+1]-R2[j])*(u*8-j);
+for(let k=0;k<=12;k++){const a=k/12*6.283,v=p.clone().addScaledVector(n,Math.cos(a)*r).addScaledVector(b,Math.sin(a)*r);P.setXYZ(i*13+k,v.x,v.y,v.z)}}P.needsUpdate=true;m.geometry.computeVertexNormals()}
+// keeps drawn hands and elbows outside the chest
+function out(v,r,hp,bq){const l=v.clone().sub(hp).applyQuaternion(bq.clone().invert()),c=new THREE.Vector3(0,Math.max(-.65,Math.min(-.25,l.y)),.11),d=l.clone().sub(c),n=d.length();
+if(n<r){if(n<.001)d.set(0,0,-1);v.copy(d.setLength(r).add(c).applyQuaternion(bq).add(hp))}}
+function avatar(){const hp=new THREE.Vector3(),q=new THREE.Quaternion();cam.getWorldPosition(hp);cam.getWorldQuaternion(q);
+const e=new THREE.Euler().setFromQuaternion(q,'YXZ'),turn=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),e.y),vr=R.xr.isPresenting;
+const bq=new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.max(-.8,Math.min(.6,e.x)),e.y,0,'YXZ'));
+face.position.copy(hp);face.quaternion.copy(q);torso.position.copy(hp);torso.quaternion.copy(bq);
+hands.forEach((h,i)=>{const s=h.src&&h.src.handedness?(h.src.handedness=='right'?1:-1):(i?1:-1);
+if(vr){h.c.getWorldQuaternion(h.m.quaternion);h.m.rotateZ(-s*Math.PI/2)}
+else{h.m.visible=true;h.m.position.set(s*.36,-.72,-.12).applyQuaternion(turn).add(hp);h.m.quaternion.copy(turn)}
+h.f[0].j.position.x=-s*.03;h.f[1].j.position.x=s*.03;h.f[2].j.position.set(-s*.055,0,0);h.f[2].j.rotation.y=s*.7;
+// trigger: pointer finger. grip: other finger. resting on a button or stick: thumb
+const b=h.src&&h.src.gamepad?h.src.gamepad.buttons:[];
+const want=[b[0]?b[0].value:0,b[1]?b[1].value:0,[3,4,5].some(n=>b[n]&&(b[n].touched||b[n].pressed))?1:0];
+h.f.forEach((f,n)=>{f.v+=(want[n]-f.v)*.5;f.j.rotation.x=-f.v*1.35;f.k.rotation.x=-f.v*1.5});
+if(vr)out(h.m.position,.23,hp,bq);
+const a=new THREE.Vector3(s*.17,-.22,.11).applyQuaternion(bq).add(hp),a0=new THREE.Vector3(s*.07,-.23,.11).applyQuaternion(bq).add(hp),w=new THREE.Vector3(0,0,.04).applyQuaternion(h.m.quaternion).add(h.m.position);
+const el=a.clone().lerp(w,.5).add(new THREE.Vector3(s*.16,0,.07).applyQuaternion(turn));out(el,.28,hp,bq);bend(h.arm,[a0,a,el,w])})}
+// mirror between the bed and the fireplace
+const frame=new THREE.MeshLambertMaterial({color:0x2b1b10});for(const x of[-1.08,.28])box(x,1.03,-2.8,.1,1.8,.1,frame,false);for(const y of[.18,1.88])box(-.4,y,-2.8,1.46,.1,.1,frame,false);
+if(THREE.Reflector){const mir=new THREE.Reflector(new THREE.PlaneGeometry(1.26,1.6),{textureWidth:512,textureHeight:640,color:0x999999});mir.position.set(-.4,1.03,-2.83);S.add(mir);mirror=mir;
+// plain blue pane shown behind it whenever the mirror is switched off
+const pane=new THREE.Mesh(new THREE.PlaneGeometry(1.26,1.6),new THREE.MeshBasicMaterial({color:0xa9d8ff}));pane.position.set(-.4,1.03,-2.84);S.add(pane);
+const draw=mir.onBeforeRender;mir.onBeforeRender=function(...a){face.visible=true;draw.apply(mir,a);face.visible=false}}
+face.visible=false;
+paint();
+let turned=false,pushing=false;
+function move(dt){const head=new THREE.Vector3();cam.getWorldPosition(head);const push=new THREE.Vector3();let n=0,grips=0;
+for(const h of hands){const p=new THREE.Vector3();h.g.getWorldPosition(p);p.sub(head).multiplyScalar(ARM).add(head);
+// only surfaces under the hand give grip; walls just block, so no climbing
+const q=touch(p);if(q){if(!h.on){thud(p,hitKind);h.on=p.clone()}}else if(h.on&&p.distanceTo(h.on)>.1)h.on=null;if(q){if(!h.anchor&&q.y>=p.y-.006&&Math.abs(q.x-p.x)+Math.abs(q.z-p.z)<.006)h.anchor=q.clone();push.add((h.anchor||q).clone().sub(p));n++;if(h.anchor)grips++}else h.anchor=null;
+h.m.visible=true;h.m.position.copy(h.anchor||q||p);h.c.getWorldQuaternion(h.m.quaternion);
+const t=new THREE.Vector3();h.f[0].tip.getWorldPosition(t);let k=null,best=.05;
+for(const o of keys){const d=Math.max(Math.abs(o.position.x-t.x),Math.abs(o.position.z-t.z)-o.userData.w/2+.033);if(d<best&&t.y<.585&&t.y>.48){best=d;k=o}}
+if(k&&k!==h.key)hit(k);h.key=k}
+if(n)push.divideScalar(n).clampLength(0,.4);
+if(grips){rig.position.add(push);vel.lerp(push.divideScalar(dt),.6).clampLength(0,6);vel.y=Math.min(vel.y,3.5);pushing=true}
+else{if(n)rig.position.add(push);if(pushing){vel.clampLength(0,6);pushing=false}vel.y-=9.8*dt;rig.position.addScaledVector(vel,dt)}
+// the body rests on the ground or on whatever is under it, however tall you stand
+rig.updateMatrixWorld(true);const hw=new THREE.Vector3();cam.getWorldPosition(hw);let floor=0;
+for(const b of solids)if(hw.x>b.min.x-.1&&hw.x<b.max.x+.1&&hw.z>b.min.z-.1&&hw.z<b.max.z+.1&&b.max.y<=hw.y-.55)floor=Math.max(floor,b.max.y);
+const min=floor+.74-cam.position.y;if(rig.position.y<min){rig.position.y+=Math.min(min-rig.position.y,floor?3*dt:99);vel.y=Math.max(0,vel.y);vel.x*=.8;vel.z*=.8}
+body();
+const ses=R.xr.getSession();for(const s of ses.inputSources){if(s.handedness!='right'||!s.gamepad)continue;const x=s.gamepad.axes[2]||0;
+if(Math.abs(x)>.7&&!turned){const a=-Math.sign(x)*Math.PI/6,b=new THREE.Vector3();cam.getWorldPosition(b);
+rig.position.sub(b).applyAxisAngle(new THREE.Vector3(0,1,0),a).add(b);rig.rotation.y+=a;turned=true}if(Math.abs(x)<.3)turned=false}}
+function body(){const h=new THREE.Vector3();rig.updateMatrixWorld(true);cam.getWorldPosition(h);
+for(const b of solids){const c=b.clampPoint(h,new THREE.Vector3()),d=h.clone().sub(c),l=d.length();
+if(l>1e-4&&l<.14)rig.position.addScaledVector(d,(.14-l)/l)}
+// body footprint, so furniture and fences block you
+for(const b of solids){if(b.min.y>h.y||b.max.y<Math.max(.2,h.y-(R.xr.isPresenting?.65:1.4)))continue;
+const p=rig.position,x=h.x,z=h.z,dx=x-Math.max(b.min.x,Math.min(b.max.x,x)),dz=z-Math.max(b.min.z,Math.min(b.max.z,z)),l=Math.hypot(dx,dz);
+if(l>1e-4&&l<.13){const k=(.13-l)/l;p.x+=dx*k;p.z+=dz*k;h.x+=dx*k;h.z+=dz*k}}}
+
+let yaw=0,pitch=0,last=null,walking=false;
+let down=null;const ray=new THREE.Raycaster();R.domElement.onpointerdown=e=>down=last=[e.clientX,e.clientY];
+R.domElement.onpointerup=e=>{if(!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>8)return;
+ray.setFromCamera({x:e.clientX/innerWidth*2-1,y:1-e.clientY/innerHeight*2},cam);const i=ray.intersectObjects(keys)[0];if(i&&i.distance<3)hit(i.object)};onpointerup=()=>{last=null;walking=false};
+onpointermove=e=>{if(!last)return;yaw+=(e.clientX-last[0])*.005;pitch=Math.max(-1.2,Math.min(1.2,pitch+(e.clientY-last[1])*.005));last=[e.clientX,e.clientY]};
+const $=id=>document.getElementById(id);$('walk').onpointerdown=()=>walking=true;
+$('vr').onclick=async()=>{try{const s=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor']});
+cam.rotation.set(0,0,0);vel.set(0,0,0);await R.xr.setSession(s);$('bar').style.display='none';
+s.addEventListener('end',()=>{$('bar').style.display='flex';cam.position.set(0,1.6,0);rig.position.y=0;hands.forEach(h=>h.m.visible=false)})}
+catch(e){$('msg').textContent='VR is not available here. Open this file as its own web page in the Quest browser.'}};
+// mic icon, bottom left of the headset view; X on the left controller toggles it
+let micStream,muted=false,xWas=false;
+const[ig,it]=cv(64,64),hud=new THREE.Mesh(new THREE.PlaneGeometry(.06,.06),new THREE.MeshBasicMaterial({map:it,transparent:true,depthTest:false,fog:false}));
+hud.position.set(-.2,-.17,-.5);hud.renderOrder=999;hud.visible=false;cam.add(hud);
+function micIcon(){const off=muted||!micStream;ig.clearRect(0,0,64,64);ig.fillStyle='rgba(0,0,0,.6)';ig.beginPath();ig.arc(32,32,31,0,7);ig.fill();
+ig.fillStyle=ig.strokeStyle=off?'#aaa':'#5dff8f';ig.lineWidth=5;ig.fillRect(25,13,14,26);ig.beginPath();ig.arc(32,32,14,0,Math.PI);ig.moveTo(32,46);ig.lineTo(32,54);ig.stroke();
+if(off){ig.strokeStyle='#ff4a4a';ig.lineWidth=7;ig.beginPath();ig.moveTo(12,12);ig.lineTo(52,52);ig.stroke()}it.needsUpdate=true}micIcon();
+function micButton(){const ses=R.xr.getSession();hud.visible=!!ses;if(!ses)return;let x=false;
+for(const s of ses.inputSources)if(s.handedness=='left'&&s.gamepad&&s.gamepad.buttons[4])x=s.gamepad.buttons[4].pressed;
+if(x&&!xWas&&micStream){muted=!muted;micStream.getAudioTracks().forEach(t=>t.enabled=!muted);micIcon()}xWas=x}
+// the mic is only used to measure loudness; nothing is recorded or sent
+$('mic').onclick=async()=>{try{const ac=new AudioContext();ac.resume();const st=await navigator.mediaDevices.getUserMedia({audio:true});analyser=ac.createAnalyser();micStream=st;micIcon();analyser.fftSize=512;wave=new Uint8Array(512);ac.createMediaStreamSource(st).connect(analyser);$('msg').textContent='Mic on. Talk and check the mirror.';$('mic').disabled=true}catch(e){$('msg').textContent='Mic is blocked here. Allow it in your browser and try again.'}};
+onresize=()=>{cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();R.setSize(innerWidth,innerHeight)};
+// fire
+const flames=[];for(let i=0;i<9;i++){const h=.16+Math.random()*.2,o=new THREE.Mesh(new THREE.ConeGeometry(.055,h,6),new THREE.MeshBasicMaterial({color:[0xff5a1f,0xff9a2e,0xffd85a][i%3],transparent:true,opacity:.85}));
+o.geometry.translate(0,h/2,0);o.position.set(1.4+i*.05,.16,-2.46+(i%3)*.07);S.add(o);flames.push(o)}
+// chimney smoke
+const puffs=[];{const[g,t]=cv(64,64),r=g.createRadialGradient(32,32,2,32,32,31);r.addColorStop(0,'rgba(190,196,210,.8)');r.addColorStop(1,'rgba(190,196,210,0)');g.fillStyle=r;g.fillRect(0,0,64,64);
+for(let i=0;i<14;i++){const p=new THREE.Sprite(new THREE.SpriteMaterial({map:t,transparent:true,depthWrite:false}));p.userData.a=i/14;S.add(p);puffs.push(p)}}
+// northern lights: rippling red and purple curtains that wrap around the sky
+const[ag,at]=cv(512,128);for(let x=0;x<512;x++){const a=Math.sin(x/512*Math.PI)*(.35+.4*Math.abs(Math.sin(x*.11)*Math.sin(x*.037))+.25*Math.random()),gr=ag.createLinearGradient(0,0,0,128);
+gr.addColorStop(0,'rgba(120,40,255,0)');gr.addColorStop(.4,'rgba(150,50,255,'+a*.55+')');gr.addColorStop(.75,'rgba(225,40,160,'+a*.8+')');gr.addColorStop(.9,'rgba(255,50,60,'+a+')');gr.addColorStop(1,'rgba(255,50,60,0)');ag.fillStyle=gr;ag.fillRect(x,0,1,128)}
+const curtains=[[68,20,24,0,4.6],[50,30,18,2.4,4],[28,42,14,4.2,3.6],[82,16,28,3.3,5],[40,48,12,1,3]].map(c=>{const o=new THREE.Mesh(new THREE.PlaneGeometry(1,1,90,1),new THREE.MeshBasicMaterial({map:at,transparent:true,depthWrite:false,side:THREE.DoubleSide,blending:THREE.AdditiveBlending,fog:false}));o.frustumCulled=false;o.userData.c=c;S.add(o);return o});
+let fxTime=0;
+function effects(dt){fxTime+=dt;stalkerMoves.forEach(f=>f(gait));stalkerBody.position.y=Math.sin(fxTime*1.3)*.05;stalkerHead.rotation.z=Math.PI+(mode=='roar'?Math.sin(fxTime*38)*.3:Math.sin(fxTime*.5)*.6);beastHead.rotation.z=.28+Math.sin(fxTime*.7)*.14+(Math.sin(fxTime*.9)>.96?Math.sin(fxTime*47)*.22:0);{const p=new THREE.Vector3();cam.getWorldPosition(p);beastEye.lookAt(p)}beastHead.rotation.y=Math.sin(fxTime*.31)*.45;beast.scale.y=1+Math.sin(fxTime*1.8)*.012;curtains.forEach((o,n)=>{const[r,y,h,start,len]=o.userData.c,P=o.geometry.attributes.position,t=fxTime*.25+n*2;
+for(let i=0;i<=90;i++){const u=i/90,a=start+u*len+fxTime*.004,d=r+Math.sin(u*9+t)*7+Math.sin(u*23-t*1.7)*2.5,low=y+Math.sin(u*6+t*.7)*4,x=Math.sin(a)*d,z=Math.cos(a)*d;
+P.setXYZ(i,x*.9,low+h*(.75+.25*Math.sin(u*17+t*1.3)),z*.9);P.setXYZ(i+91,x,low,z)}P.needsUpdate=true});
+flames.forEach((f,i)=>f.scale.set(1,.75+.25*Math.sin(fxTime*9+i*2)+.2*Math.random(),1));
+for(const p of puffs){const a=(p.userData.a+fxTime*.14)%1;p.position.set(1.6+a*a*1.2+Math.sin(a*9)*.1,5.45+a*3,-2.5);p.scale.setScalar(.35+a*1.1);p.material.opacity=.8*(1-a)*Math.min(1,a*8)}}
+// tall metal fence with a gate, far out in the forest
+{const iron=new THREE.MeshLambertMaterial({color:0x3a414c}),X=45,Z0=-42,Z1=56,pts=[],d=new THREE.Object3D();
+for(let x=-X;x<=X;x+=.5)pts.push([x,Z0],[x,Z1]);for(let z=Z0+.5;z<Z1;z+=.5)pts.push([-X,z],[X,z]);
+const bars=new THREE.InstancedMesh(new THREE.BoxGeometry(.06,2.6,.06),iron,pts.length);bars.frustumCulled=false;
+pts.forEach(([x,z],i)=>{d.position.set(x,1.3,z);d.updateMatrix();bars.setMatrixAt(i,d.matrix)});S.add(bars);
+const slab=(x,y,z,w,h,dp)=>{const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,dp),iron);o.position.set(x,y,z);S.add(o)};
+for(const y of[.4,2.3]){for(const z of[Z0,Z1])slab(0,y,z,X*2,.1,.08);for(const x of[-X,X])slab(x,y,(Z0+Z1)/2,.08,.1,Z1-Z0)}
+for(const x of[-1.8,0,1.8])slab(x,1.6,Z1-.05,x?.3:.08,3.2,.2);slab(0,3.2,Z1,3.9,.18,.18);
+for(const[a,b,c,e]of[[-X-1,Z0-1,X+1,Z0],[-X-1,Z1,X+1,Z1+1],[-X-1,Z0,-X,Z1],[X,Z0,X+1,Z1]]){const bx=new THREE.Box3(new THREE.Vector3(a,0,b),new THREE.Vector3(c,30,e));bx.snd='metal';solids.unshift(bx)}}
+// the Snow Dweller roams the forest and never crosses into the yard
+let gait=0,idle=0,goal=null,stepT=0,chatter=0;
+const yard=(x,z)=>Math.abs(x)<12&&z>-10&&z<14;
+function newGoal(){const p=stalker.position;for(let n=0;n<40;n++){const x=Math.random()*82-41,z=Math.random()*90-38;let ok=true;for(let k=0;k<=20;k++)if(yard(p.x+(x-p.x)*k/20,p.z+(z-p.z)*k/20)){ok=false;break}if(ok&&Math.hypot(x-p.x,z-p.z)>6)return[x,z]}return null}
+let mode='walk',timer=0,calm=4;
+function turnTo(x,z,dt,rate){const turn=Math.atan2(x,z)-stalker.rotation.y;stalker.rotation.y+=Math.atan2(Math.sin(turn),Math.cos(turn))*Math.min(1,dt*rate)}
+// move without ever stepping into the cabin yard, sliding along its edge instead
+function advance(dx,dz){const p=stalker.position,x=Math.max(-43,Math.min(43,p.x+dx)),z=Math.max(-40,Math.min(54,p.z+dz));if(!yard(x,z)){p.x=x;p.z=z}else if(!yard(x,p.z))p.x=x;else if(!yard(p.x,z))p.z=z}
+function roam(dt){const p=stalker.position,h=new THREE.Vector3();cam.getWorldPosition(h);
+const px=h.x-p.x,pz=h.z-p.z,far=Math.hypot(px,pz),safe=yard(h.x,h.z);calm-=dt;
+if(mode=='walk'&&calm<0&&!safe){const front=(px*Math.sin(stalker.rotation.y)+pz*Math.cos(stalker.rotation.y))/(far||1);
+// sees far ahead of itself, and anything very close from any side
+if(far<6||(far<20&&front>.45)){mode='roar';timer=1.7;idle=0;goal=null;screech()}}
+if(mode=='roar'){timer-=dt;gait+=dt*4;turnTo(px,pz,dt,5);if(safe){mode='walk';calm=3}else if(timer<0){mode='chase'}return}
+if(mode=='chase'){if(safe||far>30){mode='walk';calm=4;idle=2;chatter=.3;return}
+if(far<1.5){screech();mode='walk';calm=6;idle=3.5;chatter=2;return}
+// in VR it hangs close behind but can be outrun; on a touchscreen it is faster than walking
+const speed=R.xr.isPresenting?(far>9?3.9:far>4?3.1:2.5):3.9;turnTo(px,pz,dt,7);advance(px/far*speed*dt,pz/far*speed*dt);gait+=dt*6;return}
+if(idle>0){idle-=dt;gait+=dt;chatter-=dt;if(chatter<0){chitter();chatter=1.4+Math.random()}return}
+if(!goal){goal=newGoal();return}const dx=goal[0]-p.x,dz=goal[1]-p.z,d=Math.hypot(dx,dz);
+if(d<.3){goal=null;if(Math.random()<.7){idle=2+Math.random()*3;chatter=.2}return}
+turnTo(dx,dz,dt,3);const pace=.45+1.1*Math.sin(gait*.3)**2;advance(dx/d*pace*dt,dz/d*pace*dt);gait+=dt*3.5}
+function screech(){if(!AC)return;const n=near(stalker.position,40),v=Math.max(.2,n.v),t=AC.currentTime,g=AC.createGain(),pan=AC.createStereoPanner(),lfo=AC.createOscillator(),depth=AC.createGain();
+g.gain.setValueAtTime(.001,t);g.gain.exponentialRampToValueAtTime(.3*v,t+.15);g.gain.setValueAtTime(.3*v,t+1);g.gain.exponentialRampToValueAtTime(.001,t+1.6);pan.pan.value=n.pan;g.connect(pan);pan.connect(AC.destination);
+// a fast wobble in volume gives the wet, gargling edge
+lfo.frequency.value=31;depth.gain.value=.16*v;lfo.connect(depth);depth.connect(g.gain);lfo.start(t);lfo.stop(t+1.6);
+for(const[type,a,b]of[['sawtooth',620,170],['sawtooth',910,240],['square',140,70]]){const o=AC.createOscillator();o.type=type;o.frequency.setValueAtTime(a*.6,t);o.frequency.exponentialRampToValueAtTime(a,t+.25);o.frequency.exponentialRampToValueAtTime(b,t+1.6);o.connect(g);o.start(t);o.stop(t+1.6)}
+noise(1.2,'bandpass',1800,.3*v,n.pan)}
+// each foot stays put until the body leaves it behind, then swings forward in an arc
+function walkLegs(dt,moving){stalker.updateMatrixWorld(true);const ahead=new THREE.Vector3(Math.sin(stalker.rotation.y),0,Math.cos(stalker.rotation.y));
+for(const g of stalkerLegs){const home=stalker.localToWorld(g.F.clone());home.y=.02;if(!g.foot)g.foot=home.clone();
+if(g.t<1){g.t=Math.min(1,g.t+dt/(mode=='chase'?.14:.3));g.foot.lerpVectors(g.from,g.to,g.t*g.t*(3-2*g.t));g.foot.y=.02+Math.sin(g.t*Math.PI)*(mode=='chase'?.85:.55);
+if(g.t==1){const n=near(g.foot,18);if(n.v){noise(.03,'bandpass',2200+Math.random()*1200,.45*n.v,n.pan);noise(.09,'lowpass',420,.4*n.v,n.pan)}}}
+else if(g.foot.distanceTo(home)>(mode=='chase'?.6:moving?.42:.15)&&!stalkerLegs.some(o=>o.pair!=g.pair&&o.t<1)){g.from.copy(g.foot);g.to.copy(home).addScaledVector(ahead,mode=='chase'?1.05:moving?.4:0);g.t=0}
+// bend hip and knee so the leg reaches exactly to its foot
+const up=g.K.clone().sub(g.H),low=g.F.clone().sub(g.K),a=up.length(),b=low.length(),dir=stalker.worldToLocal(g.foot.clone()).sub(g.H),d=Math.max(b-a+.01,Math.min(a+b-.01,dir.length()));dir.normalize();
+const along=(a*a-b*b+d*d)/(2*d),side=up.clone().addScaledVector(dir,-up.dot(dir)).normalize(),knee=g.H.clone().addScaledVector(dir,along).addScaledVector(side,Math.sqrt(Math.max(0,a*a-along*along)));
+g.U.quaternion.setFromUnitVectors(up.normalize(),knee.clone().sub(g.H).normalize());g.W.position.copy(knee);g.W.quaternion.setFromUnitVectors(low.normalize(),g.H.clone().addScaledVector(dir,d).sub(knee).normalize())}
+stalkerBody.rotation.z=moving?Math.sin(gait*1.6)*.03:0;stalkerBody.rotation.x=moving?.025+Math.sin(gait*3.2)*.012:Math.sin(gait*.8)*.012;
+const lean=mode=='chase'?.22+Math.sin(gait*2)*.04:mode=='roar'?-.22:0;stalkerBody.rotation.x+=lean;stalkerBody.position.z=-2*Math.sin(lean)}
+// every sound is made on the spot, so there are no audio files to load
+let AC,hiss,wind,hitKind,noteT=0,beat=0,walkT=0;
+function startAudio(){if(AC){AC.resume();return}AC=new AudioContext();hiss=AC.createBuffer(1,AC.sampleRate*2,AC.sampleRate);const a=hiss.getChannelData(0);for(let i=0;i<a.length;i++)a[i]=Math.random()*2-1;
+const n=AC.createBufferSource(),f=AC.createBiquadFilter();wind=AC.createGain();n.buffer=hiss;n.loop=true;f.type='lowpass';f.frequency.value=320;wind.gain.value=0;n.connect(f);f.connect(wind);wind.connect(AC.destination);n.start()}
+addEventListener('pointerdown',startAudio);
+function play(src,vol,dur,pan,attack=.005){const g=AC.createGain(),p=AC.createStereoPanner(),t=AC.currentTime;g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(vol,t+attack);g.gain.exponentialRampToValueAtTime(.001,t+attack+dur);p.pan.value=pan;src.connect(g);g.connect(p);p.connect(AC.destination);src.stop(t+attack+dur+.05)}
+function noise(dur,type,freq,vol,pan=0){if(!AC)return;const n=AC.createBufferSource(),f=AC.createBiquadFilter();n.buffer=hiss;f.type=type;f.frequency.value=freq;n.connect(f);n.start(0,Math.random());play({connect:x=>f.connect(x),stop:t=>n.stop(t)},vol,dur,pan)}
+function tone(freq,dur,vol,type='sine',pan=0,attack){if(!AC)return;const o=AC.createOscillator();o.type=type;o.frequency.value=freq;o.start();play(o,vol,dur,pan,attack)}
+function near(pos,max){const h=new THREE.Vector3(),q=new THREE.Quaternion();cam.getWorldPosition(h);cam.getWorldQuaternion(q);const r=new THREE.Vector3(1,0,0).applyQuaternion(q),d=pos.clone().sub(h),l=d.length();return{v:Math.max(0,1-l/max)**1.5,pan:Math.max(-1,Math.min(1,d.normalize().dot(r)))}}
+function chitter(){const n=near(stalker.position,20);if(!n.v||!AC)return;for(let i=0;i<9;i++)setTimeout(()=>noise(.02,'bandpass',2600+Math.random()*1800,.5*n.v,n.pan),i*45+Math.random()*20);tone(95+Math.random()*40,1.1,.22*n.v,'sawtooth',n.pan,.3)}
+function thud(p,kind){if(kind=='ground')kind=(Math.abs(p.x)<3&&p.z>-3&&p.z<5.6)?'wood':'snow';
+if(kind=='wood'){noise(.05,'lowpass',520,.55);tone(165,.045,.25)}
+else if(kind=='stone')noise(.035,'lowpass',1900,.45);
+else if(kind=='metal')tone(520,.14,.16,'triangle');
+else crunch()}
+// snow: a soft squash under lots of tiny cracking grains
+function crunch(){noise(.17,'lowpass',650,.22);for(let i=0;i<22;i++)setTimeout(()=>noise(.006+Math.random()*.018,'bandpass',1300+Math.random()*3600,(.06+Math.random()*.2)*(1-i/30)),i*7+Math.random()*9)}
+const fireAt=new THREE.Vector3(1.6,.4,-2.3);
+function soundscape(dt){if(!AC)return;const h=new THREE.Vector3();cam.getWorldPosition(h);const home=Math.abs(h.x)<3&&Math.abs(h.z)<3.1,far=Math.abs(h.x)>9||h.z<-7||h.z>11;
+wind.gain.setTargetAtTime(home?.02:far?.2:.11,AC.currentTime,.5);
+const f=near(fireAt,9);if(f.v&&Math.random()<dt*14)noise(.012+Math.random()*.03,'highpass',1200+Math.random()*3000,(.08+Math.random()*.25)*f.v,f.pan);
+noteT-=dt;if(noteT<0){if(home){noteT=.6;const m=[523,659,784,880,784,659,587,659][beat%8];tone(m,1.3,.06);if(beat%4==0)for(const c of beat%8?[220,277,330]:[262,330,392])tone(c,2.6,.025,'triangle',0,.4)}
+else if(far){noteT=3.2;const c=[110,104,98,123][beat%4];tone(c,3.5,.07,'sine',0,1.2);tone(c*1.5,3.5,.03,'triangle',0,1.6);if(Math.random()<.4)tone(c*4.76,2,.018,'sine',Math.random()*2-1,.8)}else noteT=1;beat++}
+if(walking&&!R.xr.isPresenting){walkT-=dt;if(walkT<0){walkT=.42;thud(new THREE.Vector3(h.x,0,h.z),'ground')}}}
+const clock=new THREE.Clock();
+R.setAnimationLoop(()=>{const dt=Math.min(clock.getDelta(),.05)||.016;
+for(let i=1;i<N*3;i+=3){fp[i]-=dt*.7;const ax=Math.abs(fp[i-1]),fz=fp[i+1],roof=ax<3.5&&fz>-3.5&&fz<5.6?(fz<3.5?3.15+.35*Math.min(4,Math.floor((3.5-ax)/.7)):3.15):0;if(fp[i]<roof)fp[i]=10}fg.attributes.position.needsUpdate=true;
+for(const o of keys){o.userData.t=Math.max(0,o.userData.t-dt);o.position.y=o.userData.t?.53:.54}
+if(R.xr.isPresenting)move(dt);else{cam.rotation.set(pitch,yaw,0,'YXZ');
+if(walking){rig.position.x-=Math.sin(yaw)*3*dt;rig.position.z-=Math.cos(yaw)*3*dt;body()}}
+if(analyser){analyser.getByteTimeDomainData(wave);let sum=0;for(const v of wave)sum+=(v-128)**2;
+mouthOpen+=(Math.min(1,Math.max(0,Math.sqrt(sum/512)-3)/18)-mouthOpen)*.5;const k=Math.round(mouthOpen*5);if(k!==mouthStep){mouthStep=k;talkFace(k/5)}}
+// the mirror draws the whole scene a second time, so it only runs while you're in the cabin
+if(mirror){const p=new THREE.Vector3();cam.getWorldPosition(p);mirror.visible=Math.abs(p.x)<2.9&&p.z>-2.9&&p.z<3.1}
+// moon and stars travel with you, so they look endlessly far away
+{const p=new THREE.Vector3();cam.getWorldPosition(p);const m=S.getObjectByName('moon');m.position.set(-42,66,-96).add(p);m.scale.setScalar(2.2);S.getObjectByName('stars').position.copy(p)}
+roam(dt);walkLegs(dt,mode=='chase'||(mode=='walk'&&idle<=0&&!!goal));soundscape(dt);effects(dt);micButton();avatar();R.render(S,cam)});
+</script></body></html>
